@@ -1,3 +1,4 @@
+
 /* CrestSuite portal — login + app launcher */
 (() => {
   const $app = document.getElementById('app');
@@ -55,16 +56,25 @@
         <label>Email</label>
         <input id="email" type="email" required autofocus autocomplete="username">
         <label>Password</label>
-        <input id="password" type="password" required autocomplete="current-password">
+        <div class="pw-wrap">
+          <input id="password" type="password" required autocomplete="current-password">
+          <button type="button" class="pw-eye" id="pw-toggle" tabindex="-1" aria-label="Show password">
+            <svg id="pw-eye-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
         <button class="primary" id="login-btn">Sign in</button>
       </form>
       <div class="aux-links"><a href="#" id="forgot-link">Forgot password?</a></div>
-      <div class="login-hint">
-        Sign in with your <strong>LeaveMS credentials</strong>.<br>
-        Demo (click to fill): <code data-u="raj@crest-technologies.com" data-p="Welcome@123">raj@crest-technologies.com / Welcome@123</code><br>
-        Seeded accounts use <code>Welcome@123</code> unless changed in LeaveMS.
-      </div>
+      
     </div>`;
+    // <div class="login-hint">
+    //     Sign in with your <strong>LeaveMS credentials</strong>.<br>
+    //     Demo (click to fill): <code data-u="raj@crest-technologies.com" data-p="Welcome@123">raj@crest-technologies.com / Welcome@123</code><br>
+    //     Seeded accounts use <code>Welcome@123</code> unless changed in LeaveMS.
+    //   </div>
     document.querySelectorAll('.login-hint code[data-u]').forEach((c) =>
       c.addEventListener('click', () => {
         document.getElementById('email').value = c.dataset.u;
@@ -74,6 +84,15 @@
     document.getElementById('forgot-link').addEventListener('click', (e) => {
       e.preventDefault();
       renderForgot();
+    });
+    document.getElementById('pw-toggle').addEventListener('click', () => {
+      const pw = document.getElementById('password');
+      const icon = document.getElementById('pw-eye-icon');
+      const show = pw.type === 'password';
+      pw.type = show ? 'text' : 'password';
+      icon.innerHTML = show
+        ? '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/><circle cx="12" cy="12" r="3"/>'
+        : '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>';
     });
     document.getElementById('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
