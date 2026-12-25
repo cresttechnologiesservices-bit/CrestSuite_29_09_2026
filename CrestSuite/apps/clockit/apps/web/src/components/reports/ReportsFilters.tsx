@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 
@@ -173,31 +173,8 @@ export function ReportsFilters({
 
   return (
     <>
-    {appliedChips.length > 0 && (
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-500 uppercase">Active filters</span>
-        {appliedChips.map((chip) => (
-          <span
-            key={chip.key}
-            className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded text-xs"
-          >
-            <span className="font-semibold">{CHIP_TITLES[chip.key]}:</span>
-            <span>{chip.label}</span>
-            <button
-              onClick={chip.clear}
-              title={`Remove ${CHIP_TITLES[chip.key]} filter`}
-              className="ml-0.5 text-indigo-500 hover:text-indigo-900 font-bold leading-none"
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        <button onClick={clearAll} className="text-xs text-indigo-600 hover:underline">
-          Clear all
-        </button>
-      </div>
-    )}
-    <div className="mt-4 flex flex-wrap items-center gap-2">
+    <div className="mt-4">
+    <div className="flex items-center gap-2 flex-nowrap">
       {/* REQ-REP-F46: FILTER control opens column-visibility checklist */}
       <ColumnVisibilityDropdown
         open={openDropdown === "columns"}
@@ -267,6 +244,7 @@ export function ReportsFilters({
           onChange={(ids) => updateDraft("task_ids", ids)}
           withoutTask={!!draft.without_task}
           onWithoutTaskChange={(v) => updateDraft("without_task", v)}
+          projectIds={draft.project_ids || []}
         />
       </MultiSelectDropdown>
 
@@ -368,11 +346,32 @@ export function ReportsFilters({
       </button>
 
       {hasFilters && (
-        <button onClick={clearAll} className="text-sm text-indigo-600 hover:underline">
-          Clear filters
+        <button onClick={clearAll} className="text-sm text-indigo-600 hover:underline shrink-0">
+          Clear
         </button>
       )}
     </div>
+    </div>
+    {appliedChips.length > 0 && (
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {appliedChips.map((chip) => (
+          <span
+            key={chip.key}
+            className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded text-xs"
+          >
+            <span className="font-semibold">{CHIP_TITLES[chip.key]}:</span>
+            <span>{chip.label}</span>
+            <button
+              onClick={chip.clear}
+              title={`Remove ${CHIP_TITLES[chip.key]} filter`}
+              className="ml-0.5 text-indigo-500 hover:text-indigo-900 font-bold leading-none"
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+    )}
     </>
   );
 }
@@ -389,6 +388,16 @@ function ColumnVisibilityDropdown({
   visibleColumns: ColumnVisibility;
   onChange: (columns: ColumnVisibility) => void;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onToggle();
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [open]);
+
   const columns = [
     { key: "client", label: "Client" },
     { key: "description", label: "Description" },
@@ -400,7 +409,7 @@ function ColumnVisibilityDropdown({
   ];
 
   return (
-    <div className="relative">
+    <div className="relative" ref={ref}>
       <button
         onClick={onToggle}
         className="px-3 py-1.5 text-sm font-medium text-slate-700 border rounded flex items-center gap-2 hover:bg-slate-50"
@@ -411,9 +420,7 @@ function ColumnVisibilityDropdown({
         </svg>
       </button>
       {open && (
-        <>
-          <div className="fixed inset-0 z-10" onClick={onToggle} />
-          <div className="absolute top-full mt-1 left-0 w-56 bg-white border rounded-lg shadow-lg z-20 p-3">
+        <div className="absolute top-full mt-1 left-0 w-56 bg-white border rounded-lg shadow-lg z-20 p-3">
             <div className="text-xs font-semibold text-slate-500 uppercase mb-2">Show columns</div>
             <div className="space-y-1">
               {columns.map((col) => (
@@ -430,7 +437,6 @@ function ColumnVisibilityDropdown({
               ))}
             </div>
           </div>
-        </>
       )}
     </div>
   );
@@ -454,21 +460,28 @@ function MultiSelectDropdown({
   onClear: () => void;
   children: React.ReactNode;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onToggle();
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [open]);
+
   return (
-    <div className="relative">
+    <div className="relative" ref={ref}>
       <button
         onClick={onToggle}
         title={selectedLabel ? `${label}: ${selectedLabel}` : label}
-        className={`px-3 py-1.5 border rounded text-sm flex items-center gap-2 hover:bg-slate-50 max-w-[240px] ${
+        className={`px-3 py-1.5 border rounded text-sm flex items-center gap-1.5 hover:bg-slate-50 shrink-0 ${
           selectedCount > 0 ? "border-indigo-300 bg-indigo-50 text-indigo-800" : ""
         }`}
       >
-        <span className="shrink-0">{label}</span>
-        {selectedLabel && (
-          <span className="truncate font-medium">: {selectedLabel}</span>
-        )}
-        {selectedCount > 0 && !selectedLabel && (
-          <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-700 text-xs rounded-full">
+        <span>{label}</span>
+        {selectedCount > 0 && (
+          <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-700 text-xs rounded-full font-medium">
             {selectedCount}
           </span>
         )}
@@ -477,19 +490,16 @@ function MultiSelectDropdown({
         </svg>
       </button>
       {open && (
-        <>
-          <div className="fixed inset-0 z-10" onClick={onToggle} />
-          <div className="absolute top-full mt-1 left-0 w-72 bg-white border rounded-lg shadow-lg z-20 max-h-96 overflow-y-auto">
-            {selectedCount > 0 && (
-              <div className="p-2 border-b">
-                <button onClick={onClear} className="text-xs text-indigo-600 hover:underline">
-                  Clear selection
-                </button>
-              </div>
-            )}
-            {children}
-          </div>
-        </>
+        <div className="absolute top-full mt-1 left-0 w-72 bg-white border rounded-lg shadow-lg z-20 max-h-96 overflow-y-auto">
+          {selectedCount > 0 && (
+            <div className="p-2 border-b">
+              <button onClick={onClear} className="text-xs text-indigo-600 hover:underline">
+                Clear selection
+              </button>
+            </div>
+          )}
+          {children}
+        </div>
       )}
     </div>
   );
@@ -745,18 +755,22 @@ function TaskFilterContent({
   onChange,
   withoutTask,
   onWithoutTaskChange,
+  projectIds = [],
 }: {
   selected: string[];
   onChange: (ids: string[]) => void;
   withoutTask: boolean;
   onWithoutTaskChange: (v: boolean) => void;
+  projectIds?: string[];
 }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("active");
   const { data = [] } = useQuery({
-    queryKey: ["reports-task-filter", search, status],
+    queryKey: ["reports-task-filter", search, status, projectIds],
     queryFn: async () =>
-      (await api.get("/reports/filters/tasks", { params: { search, status } })).data,
+      (await api.get("/reports/filters/tasks", {
+        params: { search, status, ...(projectIds.length ? { project_ids: projectIds.join(",") } : {}) },
+      })).data,
   });
 
   const toggle = (id: string) => {
