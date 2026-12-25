@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * REQ-TEAM-F06/F07: multi-select filter dropdown with checkboxes,
@@ -21,6 +21,16 @@ export function CheckboxDropdown({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [open]);
   const visible = options.filter((o) =>
     o.label.toLowerCase().includes(query.toLowerCase())
   );
@@ -35,7 +45,7 @@ export function CheckboxDropdown({
   };
 
   return (
-    <div className="relative">
+    <div className="relative" ref={ref}>
       <button
         onClick={() => setOpen(!open)}
         className="px-3 py-1.5 border rounded text-sm bg-white hover:bg-slate-50 flex items-center gap-1"
@@ -50,7 +60,6 @@ export function CheckboxDropdown({
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)}></div>
           <div className="absolute left-0 top-full mt-1 bg-white border rounded shadow-lg z-20 w-56 p-2 max-h-64 overflow-y-auto">
             {searchable && (
               <input
@@ -90,6 +99,7 @@ export function CheckboxDropdown({
           </div>
         </>
       )}
+
     </div>
   );
 }
