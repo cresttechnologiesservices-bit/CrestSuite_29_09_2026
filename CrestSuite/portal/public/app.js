@@ -1,4 +1,3 @@
-
 /* CrestSuite portal — login + app launcher */
 (() => {
   const $app = document.getElementById('app');
