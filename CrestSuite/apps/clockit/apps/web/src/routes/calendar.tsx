@@ -3,7 +3,7 @@ import { toast } from "../components/ui/notify";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useWorkspace, weekStartsOn } from "../lib/workspace";
-import { format, addDays, subDays, startOfWeek } from "date-fns";
+import { format, addDays, subDays, startOfWeek, parseISO } from "date-fns";
 import { WeekNav } from "../components/common/WeekNav";
 import { CalendarGrid } from "../components/calendar/CalendarGrid";
 import { DayView } from "../components/calendar/DayView";
@@ -168,6 +168,10 @@ export function Calendar() {
   const handleLastWeek = () => {
     setCurrentDate(startOfWeek(subDays(new Date(), 7), { weekStartsOn: wsWeekStart }));
   };
+  const handleDayPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.value) return;
+    setCurrentDate(parseISO(e.target.value));
+  };
 
   const handleSlotClick = (date: Date, hour: number) => {
     setSelectedSlot({ date, hour });
@@ -218,7 +222,7 @@ export function Calendar() {
       : format(currentDate, "EEEE, MMMM d, yyyy");
 
   return (
-    <div className="p-6 max-w-7xl mx-auto">
+    <div className="p-6 max-w-[96rem] mx-auto">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-slate-900">Calendar</h1>
         <p className="text-slate-600 mt-1">
@@ -257,6 +261,16 @@ export function Calendar() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Day Picker: date input for direct date selection in day view */}
+            {viewMode === "day" && (
+              <input
+                type="date"
+                value={format(currentDate, "yyyy-MM-dd")}
+                onChange={handleDayPick}
+                aria-label="Pick a date"
+                className="border border-slate-300 rounded px-2 py-1.5 text-sm text-slate-700 hover:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            )}
             {/* Period Selector (REQ-CAL-F02): range + arrows + week picker, top right */}
             <WeekNav
               label={periodLabel}
@@ -281,6 +295,11 @@ export function Calendar() {
                       { label: "Yesterday", onSelect: () => setCurrentDate(subDays(new Date(), 1)) },
                       { label: "Tomorrow", onSelect: () => setCurrentDate(addDays(new Date(), 1)) },
                     ]
+              }
+              jump={
+                viewMode === "week"
+                  ? { kind: "week", onApply: (d) => setCurrentDate(startOfWeek(d, { weekStartsOn: wsWeekStart })) }
+                  : undefined
               }
             />
             {/* Zoom Controls (REQ-CAL-F07) */}
