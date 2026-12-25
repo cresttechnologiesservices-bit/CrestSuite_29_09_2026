@@ -142,8 +142,10 @@ export function ProjectsList() {
     if (exporting) return;
     setExporting(true);
     try {
+      const params: any = filterParams(applied, sortBy, sortOrder);
+      if (selected.size > 0) params.ids = Array.from(selected).join(",");
       const response = await api.get("/projects/export", {
-        params: filterParams(applied, sortBy, sortOrder),
+        params,
         responseType: "blob",
       });
       const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -184,7 +186,7 @@ export function ProjectsList() {
 
   return (
     <div
-      className="p-6 max-w-7xl mx-auto"
+      className="p-6 max-w-[96rem] mx-auto"
       onClick={() => {
         setOpenFilter(null);
         setMenuFor(null);
@@ -362,7 +364,7 @@ export function ProjectsList() {
           disabled={exporting}
           className="px-3 py-1.5 border rounded text-sm hover:bg-slate-50 disabled:opacity-50"
         >
-          {exporting ? "Exporting..." : "Export ▾ (CSV)"}
+          {exporting ? "Exporting..." : selected.size > 0 ? `Export selected (${selected.size}) ▾` : "Export ▾ (CSV)"}
         </button>
       </div>
 
