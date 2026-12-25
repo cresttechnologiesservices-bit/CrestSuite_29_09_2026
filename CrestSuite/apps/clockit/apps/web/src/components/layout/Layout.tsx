@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Outlet, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
@@ -10,6 +10,17 @@ export function Layout() {
   const navigate = useNavigate();
   const workspace = useWorkspace();
   // Auth guard: redirect to login when there is no valid session
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem("sidebar-collapsed") === "true"
+  );
+
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      localStorage.setItem("sidebar-collapsed", String(!prev));
+      return !prev;
+    });
+  }
+
   const { data: user, isError } = useQuery({
     queryKey: ["user-profile"],
     queryFn: async () => (await api.get("/users/me")).data,
@@ -65,7 +76,7 @@ export function Layout() {
       </header>
 
       <div className="flex flex-1 min-h-0">
-        <Sidebar />
+        <Sidebar collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
 
         {/* Main content */}
         <main className="flex-1 overflow-auto dark:text-slate-100">
