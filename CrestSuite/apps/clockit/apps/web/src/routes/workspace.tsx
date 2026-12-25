@@ -170,7 +170,7 @@ export function Workspace() {
   const save = (patch: any) => saveMutation.mutate(patch);
 
   return (
-    <div className="p-6 max-w-5xl mx-auto">
+    <div className="p-6 max-w-[96rem] mx-auto">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-slate-900">Workspace Settings</h1>
         <p className="text-slate-600 mt-1">
