@@ -51,6 +51,9 @@ const PatchSchema = z.object({
   // When moving an entry onto a date that already has entries, shift it after
   // them so it is added alongside instead of failing with an overlap error.
   resolveOverlap: z.boolean().optional(),
+  // When only the end changes (duration edit), auto-shift subsequent entries
+  // on the same day instead of returning an overlap error.
+  shiftSubsequent: z.boolean().optional(),
   customFields: z.record(z.any()).optional(),
 });
 
@@ -107,6 +110,28 @@ function requireWeekOpen() {
 async function roleOf(userId: string): Promise<string> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   return user?.role ?? "MEMBER";
+}
+
+/**
+ * For MANAGER and MEMBER roles: if a projectId is given, the user must be
+ * an explicit member of that project. Public projects are visible to all but
+ * still require membership to log time against them.
+ */
+async function checkProjectAccess(userId: string, projectId: string | null | undefined, res: any): Promise<boolean> {
+  if (!projectId) return true;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  if (!user || user.role === "ADMIN" || user.role === "OWNER") return true;
+  const membership = await prisma.projectMember.findUnique({
+    where: { projectId_userId: { projectId, userId } },
+    select: { userId: true },
+  });
+  if (membership) return true;
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { name: true } });
+  res.status(403).json({
+    error: "project_access_denied",
+    message: `You don't have access to log time on "${project?.name ?? "this project"}". Ask an admin to add you as a member.`,
+  });
+  return false;
 }
 
 /**
@@ -312,6 +337,7 @@ r.get("/running", async (req: AuthedRequest, res) => {
 // REQ-TT-B01: start timer
 r.post("/start", async (req: AuthedRequest, res) => {
   const body = StartSchema.parse(req.body);
+  if (!(await checkProjectAccess(req.userId!, body.projectId, res))) return;
   const lockedNow = await TimesheetService.weekLockError(req.userId!, new Date(), req.userId!);
   if (lockedNow) return res.status(423).json(lockedNow);
   const running = await prisma.timeEntry.findFirst({ where: { userId: req.userId!, end: null } });
@@ -350,6 +376,7 @@ r.post("/stop", async (req: AuthedRequest, res) => {
 // REQ-TT-B03: manual entry (explicit start + end or duration)
 r.post("/", async (req: AuthedRequest, res) => {
   const body = CreateSchema.parse(req.body);
+  if (!(await checkProjectAccess(req.userId!, body.projectId, res))) return;
   const lockedWeek = await TimesheetService.weekLockError(req.userId!, new Date(body.start), req.userId!);
   if (lockedWeek) return res.status(423).json(lockedWeek);
   const start = new Date(body.start);
@@ -463,6 +490,10 @@ r.patch("/:id", requireEntryAction("edit"), requireWeekOpen(), async (req: Authe
   const body = PatchSchema.parse(req.body);
   const entry = await prisma.timeEntry.findUnique({ where: { id: req.params.id } });
   if (!entry) return res.status(404).json({ error: "not_found" });
+  // Only check project access when the projectId is actually being changed
+  if (body.projectId !== undefined) {
+    if (!(await checkProjectAccess(req.userId!, body.projectId, res))) return;
+  }
   if (body.start) {
     const lockedTarget = await TimesheetService.weekLockError(entry.userId, new Date(body.start), req.userId!);
     if (lockedTarget) return res.status(423).json(lockedTarget);
@@ -478,7 +509,28 @@ r.patch("/:id", requireEntryAction("edit"), requireWeekOpen(), async (req: Authe
   let newStart = body.start ? new Date(body.start) : entry.start;
   let newEnd = body.end === null ? null : body.end ? new Date(body.end) : entry.end;
   if (newEnd && newEnd <= newStart) return res.status(400).json({ error: "end_before_start" });
-  if (body.start !== undefined || body.end !== undefined) {
+
+  // Duration-only edit from the tracker (only end changes, start stays):
+  // auto-shift subsequent entries on the same day instead of rejecting with overlap.
+  const isDurationEdit = body.shiftSubsequent && body.end !== undefined && body.start === undefined && newEnd;
+  if (isDurationEdit && newEnd) {
+    const dayStart = startOfDay(entry.start);
+    const dayEnd = endOfDay(entry.start);
+    // Allow the end to cross midnight only when there are no other entries
+    // between the old end and the new end — the shiftSubsequent logic below
+    // will catch genuine conflicts. Only hard-block when the new duration
+    // would exceed 24 h on its own (physically impossible in a single slot).
+    const durationMs = newEnd.getTime() - entry.start.getTime();
+    if (durationMs > 24 * 3600 * 1000) {
+      return res.status(400).json({ error: "daily_limit_exceeded", message: "Duration cannot exceed 24 hours for a single entry." });
+    }
+    const oldEnd = entry.end ?? newEnd;
+    try {
+      await TimesheetService.shiftLaterEntries(entry.userId, entry.id, dayStart, dayEnd, oldEnd, newEnd);
+    } catch (shiftErr: any) {
+      return res.status(400).json({ error: "daily_limit_exceeded", message: shiftErr.message });
+    }
+  } else if (body.start !== undefined || body.end !== undefined) {
     let overlap = await findOverlap(entry.userId, newStart, newEnd, entry.id);
     if (overlap && body.resolveOverlap && newEnd) {
       // Keep the moved entry as a separate entry: shift it to just after the
