@@ -1,11 +1,15 @@
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import multer from "multer";
+import ExcelJS from "exceljs";
 import { prisma } from "../../lib/prisma";
 import { requirePermission, requireProjectManage } from "../../middleware/permissions";
 import { saveValues, valuesForRecord } from "../customFields/service";
 import { getWorkspaceSettings } from "../../lib/workspaceSettings";
 import { requireAuth, AuthedRequest } from "../../middleware/auth";
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
 const r = Router();
 r.use(requireAuth);
@@ -134,7 +138,9 @@ r.get("/", async (req: AuthedRequest, res) => {
 
 // REQ-PROJ-B15: CSV export of the current filtered list
 r.get("/export", async (req: AuthedRequest, res) => {
-  const enriched = await listProjects(req.query as Record<string, unknown>, await scopeFor(req.userId!));
+  const ids = req.query.ids ? (req.query.ids as string).split(",").filter(Boolean) : [];
+  let enriched = await listProjects(req.query as Record<string, unknown>, await scopeFor(req.userId!));
+  if (ids.length > 0) enriched = enriched.filter((p) => ids.includes(p.id));
   const headers = ["Name", "Client", "Tracked", "Amount", "Progress", "Access"];
   const rows = enriched.map((p) => [
     p.name,
@@ -372,6 +378,106 @@ r.patch("/:id/tasks/:taskId", requirePermission("tasks", "edit"), async (req: Au
 r.delete("/:id/tasks/:taskId", requirePermission("tasks", "delete"), async (req: AuthedRequest, res) => {
   await prisma.task.delete({ where: { id: req.params.taskId } });
   res.status(204).end();
+});
+
+// Import tasks from Excel (.xlsx) or JSON file
+r.post("/:id/tasks/import", requirePermission("tasks", "create"), upload.single("file"), async (req: AuthedRequest, res) => {
+  if (!req.file) return res.status(400).json({ error: "no_file" });
+
+  const project = await prisma.project.findUnique({ where: { id: req.params.id }, select: { billableDefault: true } });
+  if (!project) return res.status(404).json({ error: "not_found" });
+
+  type TaskRow = { name: string; assignees: string[]; billable: boolean };
+  let rows: TaskRow[] = [];
+
+  const mime = req.file.mimetype;
+  const isJson = mime === "application/json" || req.file.originalname.endsWith(".json");
+
+  if (isJson) {
+    try {
+      const parsed = JSON.parse(req.file.buffer.toString("utf8"));
+      const arr = Array.isArray(parsed) ? parsed : parsed.tasks ?? [];
+      rows = arr.map((r: any) => ({
+        name: String(r.name ?? r.Name ?? "").trim(),
+        assignees: Array.isArray(r.assignees) ? r.assignees : [],
+        billable: r.billable !== undefined ? Boolean(r.billable) : project.billableDefault,
+      })).filter((r: TaskRow) => r.name);
+    } catch {
+      return res.status(400).json({ error: "invalid_json" });
+    }
+  } else {
+    // Excel
+    try {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(req.file.buffer);
+      const sheetName = (req.body.sheet as string | undefined)?.trim();
+      const ws = sheetName ? wb.worksheets.find((s) => s.name === sheetName) ?? wb.worksheets[0] : wb.worksheets[0];
+      if (!ws) return res.status(400).json({ error: "empty_workbook" });
+
+      // Detect header row by scanning every row; use 1-based column numbers from
+      // ExcelJS cells so column offsets (B2, C3, etc.) are handled correctly.
+      let headerRowNum = -1;
+      let nameCol = -1, assigneesCol = -1, billableCol = -1;
+      ws.eachRow((row, rowNum) => {
+        if (headerRowNum >= 0) return;
+        row.eachCell({ includeEmpty: false }, (cell, colNum) => {
+          const h = String(cell.value ?? "").trim().toLowerCase();
+          if ((h === "name" || h === "task name" || h === "task") && nameCol < 0) {
+            headerRowNum = rowNum;
+            nameCol = colNum;
+          } else if (headerRowNum === rowNum) {
+            if ((h === "assignees" || h === "assignee") && assigneesCol < 0) assigneesCol = colNum;
+            if (h === "billable" && billableCol < 0) billableCol = colNum;
+          }
+        });
+      });
+
+      if (nameCol < 0) return res.status(400).json({ error: "missing_name_column" });
+
+      ws.eachRow((row, rowNum) => {
+        if (rowNum <= headerRowNum) return;
+        const name = String(row.getCell(nameCol).value ?? "").trim();
+        if (!name) return;
+        const assigneesRaw = assigneesCol >= 0 ? String(row.getCell(assigneesCol).value ?? "").trim() : "";
+        const assignees = assigneesRaw ? assigneesRaw.split(/[,;]+/).map((s: string) => s.trim()).filter(Boolean) : [];
+        const billableRaw = billableCol >= 0 ? row.getCell(billableCol).value : undefined;
+        const billable = billableRaw !== undefined && billableRaw !== null
+          ? (typeof billableRaw === "boolean" ? billableRaw : String(billableRaw).toLowerCase() === "true" || billableRaw === 1)
+          : project.billableDefault;
+        rows.push({ name, assignees, billable });
+      });
+    } catch {
+      return res.status(400).json({ error: "invalid_excel" });
+    }
+  }
+
+  if (rows.length === 0) return res.status(400).json({ error: "no_valid_rows" });
+
+  // Resolve assignee names → user IDs (best-effort, case-insensitive)
+  const allUsers = await prisma.user.findMany({ select: { id: true, name: true, email: true } });
+  const resolveAssignees = (names: string[]) =>
+    names.map((n) => allUsers.find((u) => u.name.toLowerCase() === n.toLowerCase() || u.email.toLowerCase() === n.toLowerCase())?.id).filter(Boolean) as string[];
+
+  const created: any[] = [];
+  const skipped: string[] = [];
+  for (const row of rows) {
+    try {
+      const task = await prisma.task.create({
+        data: {
+          projectId: req.params.id,
+          name: row.name,
+          billable: row.billable,
+          assignees: resolveAssignees(row.assignees),
+        },
+      });
+      created.push(task);
+    } catch (e: any) {
+      if (e.code === "P2002") skipped.push(row.name);
+      else throw e;
+    }
+  }
+
+  res.status(201).json({ created: created.length, skipped });
 });
 
 // Apply a task's billable flag to all its existing time entries (retroactive fix)
