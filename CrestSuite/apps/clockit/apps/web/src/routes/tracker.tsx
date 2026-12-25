@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { EntryBar } from "../components/tracker/EntryBar";
@@ -15,6 +15,7 @@ import {
 } from "../components/tracker/format";
 import { confirmDialog, toast } from "../components/ui/notify";
 import { useCustomFields, defaultValuesFor } from "../components/customFields/CustomFieldInputs";
+import { getFavorites, toggleFavorite } from "../components/projects/favorites";
 
 function errMessage(e: any) {
   const data = e?.response?.data;
@@ -53,11 +54,13 @@ export function Tracker() {
   const [pageSize, setPageSize] = useState(50);
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState<string | null>(null);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // I16: bulk selection + modal
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   // Admins may view (and edit, server-enforced) a member's entries
   const [viewUserId, setViewUserId] = useState("");
+  const [favorites, setFavorites] = useState<Set<string>>(() => getFavorites());
 
   const { data: profile } = useQuery({
     queryKey: ["user-profile"],
@@ -81,12 +84,32 @@ export function Tracker() {
     },
   });
 
-  // I14: tasks of the currently selected project
+  // I14: tasks of the currently selected project (still needed for billable override on select)
   const { data: projectTasks = [] } = useQuery({
     queryKey: ["project-tasks", projectId],
     enabled: !!projectId,
     queryFn: async () => (await api.get(`/projects/${projectId}/tasks`)).data,
   });
+
+  // Enrich each project with its tasks so the picker can expand them inline.
+  // Tasks are fetched lazily per project and cached by react-query.
+  const { data: allProjectTasks = {} as Record<string, any[]> } = useQuery<Record<string, any[]>>({
+    queryKey: ["all-project-tasks", projects.map((p: any) => p.id).join(",")],
+    enabled: projects.length > 0,
+    queryFn: async () => {
+      const results = await Promise.all(
+        projects.map((p: any) =>
+          api.get(`/projects/${p.id}/tasks`).then((r) => ({ id: p.id, tasks: r.data }))
+        )
+      );
+      return Object.fromEntries(results.map((r) => [r.id, r.tasks]));
+    },
+  });
+
+  const projectsWithTasks = useMemo(
+    () => projects.map((p: any) => ({ ...p, tasks: allProjectTasks[p.id] ?? [] })),
+    [projects, allProjectTasks]
+  );
 
   function selectProject(id: string) {
     setProjectId(id);
@@ -139,6 +162,12 @@ export function Tracker() {
     queryClient.invalidateQueries({ queryKey: ["running-timer"] });
   }
 
+  function showError(msg: string) {
+    setError(msg);
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = setTimeout(() => setError(null), 10000);
+  }
+
   const startMutation = useMutation({
     mutationFn: async (payload: any) => (await api.post("/time-entries/start", payload)).data,
     onSuccess: () => {
@@ -149,7 +178,7 @@ export function Tracker() {
       if (isProjectAccessDenied(e)) {
         toast(e.response.data.message, "error");
       } else {
-        setError(errMessage(e));
+        showError(errMessage(e));
       }
     },
   });
@@ -177,7 +206,7 @@ export function Tracker() {
       if (isProjectAccessDenied(e)) {
         toast(e.response.data.message, "error");
       } else {
-        setError(errMessage(e));
+        showError(errMessage(e));
       }
     },
   });
@@ -190,7 +219,7 @@ export function Tracker() {
       if (isProjectAccessDenied(e)) {
         toast(e.response.data.message, "error");
       } else {
-        setError(errMessage(e));
+        showError(errMessage(e));
       }
       invalidate(); // reset any inline-edited fields to the persisted values
     },
@@ -204,13 +233,13 @@ export function Tracker() {
   const duplicateMutation = useMutation({
     mutationFn: async (id: string) => (await api.post(`/time-entries/${id}/duplicate`)).data,
     onSuccess: invalidate,
-    onError: (e) => setError(errMessage(e)),
+    onError: (e) => showError(errMessage(e)),
   });
 
   const splitMutation = useMutation({
     mutationFn: async (id: string) => (await api.post(`/time-entries/${id}/split`)).data,
     onSuccess: invalidate,
-    onError: (e) => setError(errMessage(e)),
+    onError: (e) => showError(errMessage(e)),
   });
 
   const createProjectMutation = useMutation({
@@ -220,6 +249,10 @@ export function Tracker() {
       setProjectId(project.id);
     },
   });
+
+  function handleToggleFavorite(projectId: string) {
+    setFavorites(toggleFavorite(projectId));
+  }
 
   function handleStart() {
     startMutation.mutate({
@@ -325,10 +358,12 @@ export function Tracker() {
   }
 
   // Edit an entry's duration in place: keep the start, move the end.
+  // shiftSubsequent tells the server to auto-shift later entries on the same
+  // day instead of returning an overlap error (requirements 1, 2, 3).
   function handleChangeDuration(entry: any, seconds: number) {
     if (!entry.end || seconds <= 0) return;
     const end = new Date(new Date(entry.start).getTime() + seconds * 1000);
-    patchMutation.mutate({ id: entry.id, data: { end: end.toISOString() } });
+    patchMutation.mutate({ id: entry.id, data: { end: end.toISOString(), shiftSubsequent: true } });
   }
 
   // I3: inline description edit, committed on blur/Enter
@@ -440,10 +475,10 @@ export function Tracker() {
   const weekTotal = entriesData?.weekTotalSeconds ?? 0;
 
   return (
-    <div className="p-6 max-w-5xl mx-auto">
+    <div className="p-6 max-w-[96rem] mx-auto">
       {/* Admins can inspect and edit a member's entries (other admins: $ only) */}
       {isAdmin && (
-        <div className="flex items-center justify-end gap-2 mb-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 mb-3">
           <label className="text-sm text-slate-500">Viewing entries of</label>
           <select
             className="border rounded px-2 py-1.5 text-sm"
@@ -474,8 +509,10 @@ export function Tracker() {
         </div>
       )}
       <EntryBar
-        projects={projects}
+        projects={projectsWithTasks}
         tasks={projectTasks}
+        favorites={favorites}
+        onToggleFavorite={handleToggleFavorite}
         running={running}
         elapsed={elapsed}
         desc={desc}
@@ -498,12 +535,14 @@ export function Tracker() {
         customFieldValues={customFieldValues}
         setCustomFieldValues={setCustomFieldValues}
         error={error}
+        dayStart={profile?.dayStart ?? "09:00"}
+        allEntries={entriesData?.items ?? []}
       />
 
       {/* REQ-TT-F08: current-week total header + I16 bulk actions */}
-      <div className="flex items-center justify-between mt-6 mb-3">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mt-6 mb-3">
         <h2 className="text-lg font-semibold text-slate-700">Time entries</h2>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {selectedIds.size > 0 && (
             <>
               <span className="text-sm text-slate-600">{selectedIds.size} selected</span>
@@ -553,10 +592,10 @@ export function Tracker() {
             </div>
             <div className="space-y-4">
               {week.days.map((day) => (
-          <div key={day.key} className="bg-white border rounded-lg overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-2 bg-slate-50 border-b">
-              <span className="font-semibold text-sm text-slate-600">{day.label}</span>
-              <span className="text-sm text-slate-500">
+          <div key={day.key} className="bg-white border rounded-lg overflow-x-auto">
+            <div className="flex items-center justify-between px-3 py-1.5 bg-slate-50 border-b">
+              <span className="font-semibold text-xs text-slate-600">{day.label}</span>
+              <span className="text-xs text-slate-500">
                 Total: <span className="font-mono font-semibold">{fmtHM(day.totalSeconds)}</span>
               </span>
             </div>
