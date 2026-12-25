@@ -613,9 +613,11 @@ r.get("/filters/tasks", async (req: AuthedRequest, res) => {
   try {
     const search = (req.query.search as string) || "";
     const status = (req.query.status as string) || "active";
+    const projectIdsRaw = req.query.project_ids as string | undefined;
     const where: any = {};
     if (status !== "all") where.status = status;
     if (search) where.name = { contains: search, mode: "insensitive" };
+    if (projectIdsRaw) where.projectId = { in: projectIdsRaw.split(",") };
     const tasks = await prisma.task.findMany({
       where,
       include: { project: { include: { client: true } } },
