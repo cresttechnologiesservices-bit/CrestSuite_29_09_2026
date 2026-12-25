@@ -6,6 +6,69 @@ import { TimesheetGrid, TimesheetRow, rowKey } from "../components/timesheet/Tim
 import { PeriodSelector } from "../components/timesheet/PeriodSelector";
 import { toast, confirmDialog } from "../components/ui/notify";
 import { useWorkspace, weekStartsOn } from "../lib/workspace";
+import { getFavorites, toggleFavorite } from "../components/projects/favorites";
+
+function UnsubmittedWeekBanner({ weeks, onDismiss, onGoToWeek }: {
+  weeks: { weekStart: string; weekNumber: number }[];
+  onDismiss: () => void;
+  onGoToWeek: (d: Date) => void;
+}) {
+  const single = weeks.length === 1;
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-50">
+      <div className="bg-white rounded-lg shadow-xl max-w-md w-full mx-4 p-6">
+        <div className="flex items-start gap-3 mb-4">
+          <span className="text-2xl">⚠️</span>
+          <div>
+            <h3 className="text-lg font-semibold text-slate-900">
+              {single ? "Timesheet not submitted" : "Timesheets not submitted"}
+            </h3>
+            <p className="text-sm text-slate-600 mt-1">
+              {single
+                ? <>Your timesheet for <strong>W{weeks[0].weekNumber}</strong> has not been submitted yet. Please submit it to avoid delays in approval.</>  
+                : <>The following weeks have unsubmitted timesheets:</>}
+            </p>
+            {!single && (
+              <ul className="mt-2 space-y-1">
+                {weeks.map((w) => (
+                  <li key={w.weekStart} className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-slate-800">W{w.weekNumber}</span>
+                    <button
+                      onClick={() => { onGoToWeek(new Date(w.weekStart + "T00:00:00")); onDismiss(); }}
+                      className="text-xs text-indigo-600 hover:underline"
+                    >
+                      Go to week
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button onClick={onDismiss} className="px-4 py-2 border rounded hover:bg-slate-50 text-sm">Dismiss</button>
+          {single && (
+            <button
+              onClick={() => { onGoToWeek(new Date(weeks[0].weekStart + "T00:00:00")); onDismiss(); }}
+              className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 text-sm"
+            >
+              Go to that week
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function isProjectAccessDenied(error: any): boolean {
+  return error?.response?.data?.error === "project_access_denied";
+}
+
+function timesheetErrMessage(error: any): string {
+  if (isProjectAccessDenied(error)) return error.response.data.message;
+  return error?.response?.data?.error || "Failed to save entry";
+}
 
 interface Task {
   id: string;
@@ -57,9 +120,15 @@ export function Timesheet() {
   >({});
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [expandedProject, setExpandedProject] = useState<string | null>(null);
+  const [pickerSearch, setPickerSearch] = useState("");
+  const [favorites, setFavorites] = useState<Set<string>>(() => getFavorites());
+  const [showCopyMenu, setShowCopyMenu] = useState(false);
+  const copyMenuRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   // Admins may select any user and edit that user's (submitted) timesheet
   const [viewUserId, setViewUserId] = useState("");
+  const [showUnsubmittedBanner, setShowUnsubmittedBanner] = useState(false);
+  const [unsubmittedWeeks, setUnsubmittedWeeks] = useState<{ weekStart: string; weekNumber: number }[]>([]);
 
   const weekKey = format(weekStart, "yyyy-MM-dd");
 
@@ -97,11 +166,22 @@ export function Timesheet() {
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setShowProjectPicker(false);
         setExpandedProject(null);
+        setPickerSearch("");
       }
     };
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, [showProjectPicker]);
+
+  // Close copy menu on outside clicks
+  useEffect(() => {
+    if (!showCopyMenu) return;
+    const close = (e: MouseEvent) => {
+      if (copyMenuRef.current && !copyMenuRef.current.contains(e.target as Node)) setShowCopyMenu(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [showCopyMenu]);
 
   // The viewed user's assigned projects (REQ-TS-B01) — the Select Project
   // picker only offers these, not every project in the organization.
@@ -148,6 +228,25 @@ export function Timesheet() {
     },
   });
 
+  // Check unsubmitted past weeks — show popup once per session
+  const lastWeekCheckKey = `clockit.lastWeekCheck.${weekKey}`;
+  const { data: lastWeekData } = useQuery({
+    queryKey: ["timesheet-last-week-status", weekKey],
+    enabled: !viewingOther && !sessionStorage.getItem(lastWeekCheckKey),
+    queryFn: async () => {
+      const res = await api.get("/timesheet/last-week-status", { params: { week_start: weekKey } });
+      return res.data;
+    },
+  });
+  useEffect(() => {
+    if (!lastWeekData) return;
+    sessionStorage.setItem(lastWeekCheckKey, "1");
+    if (lastWeekData.unsubmitted?.length > 0) {
+      setUnsubmittedWeeks(lastWeekData.unsubmitted);
+      setShowUnsubmittedBanner(true);
+    }
+  }, [lastWeekData]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // B13: saved templates
   const { data: templates = [] } = useQuery<Template[]>({
     queryKey: ["timesheet-templates"],
@@ -178,7 +277,7 @@ export function Timesheet() {
     },
     onSuccess: invalidateEntries,
     onError: (error: any) => {
-      toast(error?.response?.data?.error || "Failed to save entry", "error");
+      toast(timesheetErrMessage(error), "error");
       invalidateEntries();
     },
   });
@@ -247,10 +346,22 @@ export function Timesheet() {
   });
 
   const copyLastWeekMutation = useMutation({
-    mutationFn: async () => {
-      await api.post("/timesheet/copy-last-week", { week_start: weekKey });
+    mutationFn: async (activitiesOnly: boolean = false) => {
+      return (await api.post("/timesheet/copy-last-week", { week_start: weekKey, activitiesOnly })).data;
     },
-    onSuccess: invalidateEntries,
+    onSuccess: (data: any) => {
+      // activitiesOnly returns { rows } — add them as blank rows
+      if (data?.rows) {
+        const blank: BlankRow[] = (data.rows as any[])
+          .filter((r: any) => r.projectId)
+          .map((r: any) => ({ projectId: r.projectId, taskId: r.taskId ?? null }));
+        setExtraRows((prev) => {
+          const seen = new Set(prev.map(blankKey));
+          return [...prev, ...blank.filter((b) => !seen.has(blankKey(b)))];
+        });
+      }
+      invalidateEntries();
+    },
     onError: (error: any) => {
       toast(error?.response?.data?.error || "Failed to copy last week", "error");
     },
@@ -446,6 +557,44 @@ export function Timesheet() {
     } as any);
   };
 
+  // Swap the entire project on a row (blank rows: update locally; rows with
+  // entries: remove the old row and add a new blank for the new project+task)
+  const handleRowProjectChange = (row: TimesheetRow, projectId: string, taskId: string | null) => {
+    const hasEntries = Object.keys(row.entries).length > 0;
+    const oldKey = blankKeyOfRow(row);
+    const newKey = blankKey({ projectId, taskId });
+    if (!hasEntries) {
+      setExtraRows((prev) =>
+        prev.map((b) => (blankKey(b) === oldKey ? { projectId, taskId } : b))
+      );
+      setBlankMeta((prev) => {
+        const next = { ...prev };
+        if (next[oldKey]) { next[newKey] = next[oldKey]; delete next[oldKey]; }
+        return next;
+      });
+      return;
+    }
+    // For rows with entries: remove the old row then add a new blank row
+    const label = row.taskName ? `${row.projectName} • ${row.taskName}` : row.projectName;
+    confirmDialog({
+      title: "Change project",
+      message: `Change project for "${label}"? All time entries for this row this week will be deleted and a new row will be added for the selected project.`,
+      confirmLabel: "Change",
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      removeRowMutation.mutate(
+        { projectId: row.projectId, taskId: row.taskId, description: row.description ?? "" },
+        {
+          onSuccess: () => {
+            const exists = rows.some((r) => rowKey(r) === `${projectId}::${taskId ?? ""}::`);
+            if (!exists) setExtraRows((prev) => [...prev, { projectId, taskId }]);
+          },
+        }
+      );
+    });
+  };
+
   // A row's sub-task stays editable: blank rows change locally, rows with
   // entries move the week's entries onto the newly selected task.
   const handleRowTaskChange = (row: TimesheetRow, taskId: string | null) => {
@@ -513,9 +662,21 @@ export function Timesheet() {
   };
 
   const handleCopyLastWeek = async () => {
-    if (await confirmDialog({ title: "Copy last week", message: "Copy last week's entries to this week?", confirmLabel: "Copy" })) {
-      copyLastWeekMutation.mutate();
+    setShowCopyMenu(false);
+    if (await confirmDialog({ title: "Copy last week", message: "Copy last week's entries (with hours) to this week?", confirmLabel: "Copy" })) {
+      copyLastWeekMutation.mutate(false);
     }
+  };
+
+  const handleCopyActivitiesOnly = async () => {
+    setShowCopyMenu(false);
+    if (await confirmDialog({ title: "Copy activities only", message: "Copy last week's projects and tasks (without hours) to this week?", confirmLabel: "Copy" })) {
+      copyLastWeekMutation.mutate(true);
+    }
+  };
+
+  const handleToggleFavorite = (projectId: string) => {
+    setFavorites(toggleFavorite(projectId));
   };
 
   const handleSubmit = async () => {
@@ -532,6 +693,13 @@ export function Timesheet() {
 
   return (
     <div className="p-6 max-w-[96rem] mx-auto">
+      {showUnsubmittedBanner && (
+        <UnsubmittedWeekBanner
+          weeks={unsubmittedWeeks}
+          onDismiss={() => setShowUnsubmittedBanner(false)}
+          onGoToWeek={(d) => { handleWeekChange(d); setShowUnsubmittedBanner(false); }}
+        />
+      )}
       <div className="mb-6 flex items-start justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Timesheet</h1>
@@ -577,13 +745,44 @@ export function Timesheet() {
         {/* Action Bar */}
         <div className="border-b px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <button
-              onClick={handleCopyLastWeek}
-              disabled={isLocked || viewingOther}
-              className="px-4 py-2 border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Copy last week
-            </button>
+            {/* Copy last week split button */}
+            <div className="relative flex" ref={copyMenuRef}>
+              <button
+                onClick={handleCopyLastWeek}
+                disabled={isLocked || viewingOther}
+                className="px-4 py-2 border border-slate-300 rounded-l hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Copy last week
+              </button>
+              <button
+                onClick={() => setShowCopyMenu((v) => !v)}
+                disabled={isLocked || viewingOther}
+                className="px-2 py-2 border border-l-0 border-slate-300 rounded-r hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                aria-label="More copy options"
+              >
+                <svg className={`w-3 h-3 transition-transform ${showCopyMenu ? "rotate-180" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+              {showCopyMenu && (
+                <div className="absolute left-0 top-full mt-1 z-30 bg-white border rounded shadow-lg py-1 w-52 text-sm">
+                  <button
+                    onClick={handleCopyLastWeek}
+                    className="w-full text-left px-4 py-2 hover:bg-slate-50"
+                  >
+                    Copy last week
+                    <div className="text-xs text-slate-400">Copies projects, tasks, descriptions and hours</div>
+                  </button>
+                  <button
+                    onClick={handleCopyActivitiesOnly}
+                    className="w-full text-left px-4 py-2 hover:bg-slate-50"
+                  >
+                    Copy activities only
+                    <div className="text-xs text-slate-400">Copies projects and tasks, no hours</div>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
           <div className="flex items-center gap-3">
             {isSubmitted && (
@@ -634,6 +833,7 @@ export function Timesheet() {
             onRemoveRow={handleRemoveRow}
             projects={projects}
             onRowTaskChange={handleRowTaskChange}
+            onRowProjectChange={handleRowProjectChange}
             disabled={isLocked}
           />
         )}
@@ -660,15 +860,44 @@ export function Timesheet() {
             </svg>
           </button>
           {showProjectPicker && (
-            <div className="absolute left-4 bottom-full mb-1 z-30 bg-white border rounded-lg shadow-xl w-80 max-h-96 overflow-y-auto">
+            <div className="absolute left-4 bottom-full mb-1 z-30 bg-white border rounded-lg shadow-xl w-80 max-h-[28rem] flex flex-col">
+              {/* Search box */}
+              <div className="p-2 border-b">
+                <input
+                  autoFocus
+                  type="text"
+                  placeholder="Search projects…"
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  className="w-full border rounded px-2 py-1.5 text-sm focus:outline-none focus:border-indigo-400"
+                />
+              </div>
+              <div className="overflow-y-auto flex-1">
               {projects.length === 0 ? (
                 <p className="text-sm text-slate-500 px-4 py-3">
                   You are not assigned to any project yet.
                 </p>
-              ) : (
-                projects.map((project) => (
+              ) : (() => {
+                const search = pickerSearch.toLowerCase();
+                const filtered = projects.filter((p) =>
+                  !search || p.name.toLowerCase().includes(search) || p.client?.name?.toLowerCase().includes(search)
+                );
+                // Favourites first, then alphabetical
+                const sorted = [
+                  ...filtered.filter((p) => favorites.has(p.id)),
+                  ...filtered.filter((p) => !favorites.has(p.id)),
+                ];
+                return sorted.map((project) => (
                   <div key={project.id} className="border-b last:border-b-0">
                     <div className="flex items-center">
+                      {/* Star / favourite toggle */}
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handleToggleFavorite(project.id); }}
+                        title={favorites.has(project.id) ? "Remove from favourites" : "Add to favourites"}
+                        className="pl-3 pr-1 py-2.5 text-base leading-none shrink-0"
+                      >
+                        <span className={favorites.has(project.id) ? "text-amber-400" : "text-slate-300 hover:text-amber-300"}>★</span>
+                      </button>
                       {/* Clicking the project name reveals its subtasks; a
                           project without subtasks is added straight away */}
                       <button
@@ -679,14 +908,16 @@ export function Timesheet() {
                             handleAddRow(project.id, null);
                           }
                         }}
-                        className="flex-1 text-left px-4 py-2.5 hover:bg-slate-50 flex items-center gap-3"
+                        className="flex-1 text-left px-2 py-2.5 hover:bg-slate-50 flex items-center gap-3"
                       >
                         <div
                           className="w-3 h-3 rounded-full flex-shrink-0"
                           style={{ backgroundColor: project.color }}
                         />
                         <div className="min-w-0">
-                          <div className="font-medium truncate">{project.name}</div>
+                          <div className="font-medium truncate">
+                            {project.name}
+                          </div>
                           <div className="text-xs text-slate-500 truncate">
                             {project.client ? `${project.client.name} · ` : ""}
                             {(project.tasks?.length ?? 0) > 0
@@ -721,8 +952,9 @@ export function Timesheet() {
                       </>
                     )}
                   </div>
-                ))
-              )}
+                ));
+              })()}
+              </div>
             </div>
           )}
         </div>
@@ -735,7 +967,7 @@ export function Timesheet() {
         <TemplatesSection
           templates={templates}
           saving={saveTemplateMutation.isPending}
-          onSave={(name, includeTimes) => saveTemplateMutation.mutate({ name, includeTimes })}
+          onSave={(name) => saveTemplateMutation.mutate({ name, includeTimes: false })}
           onApply={(id) => applyTemplateMutation.mutate(id)}
           onRemove={async (id) => {
             if (await confirmDialog({ title: "Remove template", message: "Remove this template?", confirmLabel: "Remove", danger: true })) {
@@ -759,19 +991,19 @@ function TemplatesSection({
 }: {
   templates: Template[];
   saving: boolean;
-  onSave: (name: string, includeTimes: boolean) => void;
+  onSave: (name: string) => void;
   onApply: (id: string) => void;
   onRemove: (id: string) => void;
   applyDisabled: boolean;
 }) {
   const [name, setName] = useState("");
-  const [includeTimes, setIncludeTimes] = useState(true);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      {/* Save current week as a template */}
+      {/* Save current week as a template (activities only — no hours) */}
       <div className="border rounded p-4">
         <div className="font-medium text-slate-700 mb-2">Save this week as a template</div>
+        <p className="text-xs text-slate-500 mb-2">Saves projects and tasks only — no tracked hours.</p>
         <div className="flex items-center gap-2">
           <input
             className="flex-1 border rounded px-3 py-2 text-sm"
@@ -780,7 +1012,7 @@ function TemplatesSection({
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && name.trim() && !saving) {
-                onSave(name.trim(), includeTimes);
+                onSave(name.trim());
                 setName("");
               }
             }}
@@ -788,7 +1020,7 @@ function TemplatesSection({
           <button
             disabled={!name.trim() || saving}
             onClick={() => {
-              onSave(name.trim(), includeTimes);
+              onSave(name.trim());
               setName("");
             }}
             className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
@@ -796,14 +1028,6 @@ function TemplatesSection({
             Save
           </button>
         </div>
-        <label className="flex items-center gap-2 mt-2 text-sm text-slate-600">
-          <input
-            type="checkbox"
-            checked={includeTimes}
-            onChange={(e) => setIncludeTimes(e.target.checked)}
-          />
-          Save time (keep each day's hours; untick to save only the rows)
-        </label>
       </div>
 
       {/* Saved templates with Apply / Remove */}
