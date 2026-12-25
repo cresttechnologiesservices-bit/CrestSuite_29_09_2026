@@ -12,7 +12,6 @@ export function Clients() {
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<any>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const { data: clients = [], isLoading } = useQuery({
     queryKey: ["clients", status, search],
@@ -57,21 +56,8 @@ export function Clients() {
     },
   });
 
-  const allSelected = clients.length > 0 && clients.every((c: any) => selected.has(c.id));
-  const toggleAll = () => {
-    setSelected(allSelected ? new Set() : new Set<string>(clients.map((c: any) => c.id)));
-  };
-  const toggleOne = (id: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
   return (
-    <div className="p-6 max-w-7xl mx-auto" onClick={() => setMenuFor(null)}>
+    <div className="p-6 max-w-[96rem] mx-auto" onClick={() => setMenuFor(null)}>
       <h1 className="text-2xl font-bold mb-6">Clients</h1>
 
       <div className="bg-white rounded-lg shadow p-4 mb-4 flex gap-3 flex-wrap">
@@ -124,9 +110,6 @@ export function Clients() {
         <table className="w-full">
           <thead className="bg-slate-50 border-b">
             <tr>
-              <th className="px-4 py-3 w-10">
-                <input type="checkbox" checked={allSelected} onChange={toggleAll} />
-              </th>
               <th className="text-left px-4 py-3 text-sm font-semibold">NAME</th>
               <th className="text-left px-4 py-3 text-sm font-semibold">ADDRESS</th>
               <th className="text-left px-4 py-3 text-sm font-semibold">CURRENCY</th>
@@ -135,15 +118,12 @@ export function Clients() {
           </thead>
           <tbody>
             {isLoading ? (
-              <tr><td colSpan={5} className="text-center py-12 text-slate-500">Loading...</td></tr>
+              <tr><td colSpan={4} className="text-center py-12 text-slate-500">Loading...</td></tr>
             ) : clients.length === 0 ? (
-              <tr><td colSpan={5} className="text-center py-12 text-slate-500">No clients found</td></tr>
+              <tr><td colSpan={4} className="text-center py-12 text-slate-500">No clients found</td></tr>
             ) : (
               clients.map((c: any) => (
                 <tr key={c.id} className="border-b hover:bg-slate-50">
-                  <td className="px-4 py-3">
-                    <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleOne(c.id)} />
-                  </td>
                   <td className="px-4 py-3 font-medium">
                     {c.name}
                     {c.status === "archived" && (
