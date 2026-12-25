@@ -140,7 +140,8 @@ export function Reports() {
   ];
 
   return (
-    <div className="p-6 max-w-7xl mx-auto">
+    // <div className="p-6 max-w-7xl mx-auto">
+      <div className="p-6 max-w-[96rem] mx-auto">
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
         <div className="flex items-center gap-1">
