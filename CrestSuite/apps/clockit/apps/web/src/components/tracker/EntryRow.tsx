@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
-import { dateKey, entrySeconds, fmtHM, parseDuration } from "./format";
+import { dateKey, entrySeconds, fmtHM, fmtTime, parseDuration } from "./format";
+import { useTimeFormat } from "../../lib/useTimeFormat";
 
 interface Props {
   entry: any;
@@ -47,45 +48,52 @@ function TimeRangeField({
   readOnly?: boolean;
   onChangeTime?: (entry: any, field: "start" | "end", hhmm: string) => void;
 }) {
+  const hour12 = useTimeFormat();
   const startValue = toTimeValue(entry.start);
   const endValue = toTimeValue(entry.end);
   const editable = !readOnly && !!onChangeTime;
 
-  const field = (which: "start" | "end", value: string) => (
-    <input
+  const field = (which: "start" | "end", value: string, iso: string) => (
+    <span
       key={`${which}-${value}`}
-      type="time"
-      defaultValue={value}
-      disabled={!editable}
-      title={editable ? `Edit ${which} time` : which === "start" ? "Start time" : "End time"}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") {
+      className="relative inline-block w-[88px] min-w-[88px]"
+    >
+      <span className="absolute inset-0 flex items-center px-1 text-xs text-slate-500 pointer-events-none">
+        {fmtTime(iso, hour12)}
+      </span>
+      <input
+        key={`${which}-${value}`}
+        type="time"
+        defaultValue={value}
+        disabled={!editable}
+        title={editable ? `Edit ${which} time` : which === "start" ? "Start time" : "End time"}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") {
+            e.currentTarget.value = value;
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={(e) => {
+          const next = e.currentTarget.value;
           e.currentTarget.value = value;
-          e.currentTarget.blur();
-        }
-      }}
-      onBlur={(e) => {
-        const next = e.currentTarget.value;
-        // Show the persisted value until the server confirms (the field
-        // re-mounts via its key once the refetch lands).
-        e.currentTarget.value = value;
-        if (!next || next === value) return;
-        onChangeTime!(entry, which, next);
-      }}
-      // Wide enough for a 12-hour locale ("07:30 AM") plus the picker icon
-      className="w-[108px] min-w-[108px] bg-transparent border border-transparent rounded px-1.5 py-0.5 text-sm text-slate-500 hover:border-slate-300 focus:border-indigo-500 focus:outline-none disabled:hover:border-transparent"
-    />
+          if (!next || next === value) return;
+          onChangeTime!(entry, which, next);
+        }}
+        className="w-[88px] min-w-[88px] bg-transparent border border-transparent rounded px-1 py-0.5 text-xs hover:border-slate-300 focus:border-indigo-500 focus:outline-none disabled:hover:border-transparent"
+        style={{ color: "transparent" }}
+      />
+    </span>
   );
 
   return (
-    <div className="flex items-center gap-0.5 whitespace-nowrap shrink-0">
-      {field("start", startValue)}
-      <span className="text-slate-400">-</span>
+    <div className="flex items-center gap-1 whitespace-nowrap shrink-0">
+      {field("start", startValue, entry.start)}
+      <span className="text-slate-400 text-xs">–</span>
       {entry.end ? (
-        field("end", endValue)
+        field("end", endValue, entry.end)
       ) : (
-        <span className="text-sm text-slate-500 w-[108px] px-1.5">now</span>
+        <span className="text-xs text-slate-500 w-[88px] px-1">now</span>
       )}
     </div>
   );
@@ -173,7 +181,7 @@ function DurationField({
           e.currentTarget.blur();
         }
       }}
-      className="font-mono font-semibold whitespace-nowrap w-20 text-right bg-transparent border border-transparent rounded px-1 py-0.5 hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
+      className="font-mono font-semibold whitespace-nowrap w-16 text-right text-sm bg-transparent border border-transparent rounded px-1 py-0.5 hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
     />
   );
 }
@@ -194,24 +202,28 @@ function DescriptionField({
     if (next === (entry.description ?? "")) return;
     onChangeDescription(entry, next);
   };
+  const tooltip = entry.description
+    ? entry.description
+    : readOnly ? "" : "Click to edit description — press Enter to save";
   return (
-    <input
-      key={entry.description}
-      type="text"
-      defaultValue={entry.description}
-      placeholder="(no description)"
-      readOnly={readOnly}
-      title={readOnly ? "Description" : "Click to edit description — press Enter to save"}
-      onBlur={(e) => commit(e.currentTarget)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") {
-          e.currentTarget.value = entry.description ?? "";
-          e.currentTarget.blur();
-        }
-      }}
-      className="w-full font-medium truncate bg-transparent border border-transparent rounded px-1 py-0.5 hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
-    />
+    <div title={tooltip}>
+      <input
+        key={entry.description}
+        type="text"
+        defaultValue={entry.description}
+        placeholder="(no description)"
+        readOnly={readOnly}
+        onBlur={(e) => commit(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") {
+            e.currentTarget.value = entry.description ?? "";
+            e.currentTarget.blur();
+          }
+        }}
+        className="w-full font-medium truncate bg-transparent border border-transparent rounded px-1 py-0.5 hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
+      />
+    </div>
   );
 }
 
@@ -268,7 +280,7 @@ export function EntryRow({
   };
 
   return (
-    <div className="flex items-center gap-3 px-4 py-3 border-b last:border-b-0 hover:bg-slate-50 group">
+    <div className="flex items-center gap-2 px-3 py-2 border-b last:border-b-0 hover:bg-slate-50 group">
       {/* I16: bulk-edit selection */}
       <input
         type="checkbox"
@@ -417,7 +429,7 @@ export function EntryRow({
       {entry.end ? (
         <DurationField entry={entry} onChangeDuration={onChangeDuration} readOnly={!canEdit} />
       ) : (
-        <span className="font-mono font-semibold whitespace-nowrap w-20 text-right">running</span>
+        <span className="font-mono font-semibold whitespace-nowrap w-16 text-right text-sm">running</span>
       )}
       {isOwn && (
         <button
