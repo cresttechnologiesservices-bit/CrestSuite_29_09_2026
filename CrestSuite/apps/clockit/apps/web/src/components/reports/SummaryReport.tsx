@@ -246,10 +246,18 @@ export function SummaryReport({ dateParams, filters, rounding }: SummaryReportPr
               <Tooltip
                 content={({ active, payload }) => {
                   if (active && payload?.[0]) {
+                    const { date, duration, hours } = payload[0].payload;
                     return (
-                      <div className="bg-white p-2 border rounded shadow text-sm">
-                        <div className="font-semibold">{payload[0].payload.date}</div>
-                        <div>{payload[0].payload.duration}</div>
+                      <div className="bg-white p-3 border rounded shadow text-sm min-w-[120px]">
+                        <div className="font-semibold text-slate-800 mb-1">{date}</div>
+                        <div className="flex justify-between gap-4">
+                          <span className="text-slate-500">Duration</span>
+                          <span className="font-medium text-indigo-600">{duration}</span>
+                        </div>
+                        <div className="flex justify-between gap-4">
+                          <span className="text-slate-500">Hours</span>
+                          <span className="font-medium">{hours}h</span>
+                        </div>
                       </div>
                     );
                   }
@@ -272,7 +280,7 @@ export function SummaryReport({ dateParams, filters, rounding }: SummaryReportPr
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Donut with total in center */}
-            <div className="relative">
+            <div className="relative" style={{ height: 280 }}>
               <ResponsiveContainer width="100%" height={280}>
                 <PieChart>
                   <Pie
