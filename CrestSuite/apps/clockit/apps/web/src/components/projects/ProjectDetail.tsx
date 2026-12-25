@@ -30,7 +30,7 @@ export function ProjectDetail() {
   const favorite = favorites.has(projectId);
 
   return (
-    <div className="p-6 max-w-7xl mx-auto">
+    <div className="p-6 max-w-[96rem] mx-auto">
       <Link to="/projects" className="text-sm text-indigo-600 hover:underline">
         Projects
       </Link>
