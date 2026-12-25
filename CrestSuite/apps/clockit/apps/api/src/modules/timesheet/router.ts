@@ -20,6 +20,27 @@ async function canActFor(req: AuthedRequest, targetUserId: string): Promise<bool
   return !!user && (user.role === "ADMIN" || user.role === "MANAGER" || user.role === "OWNER");
 }
 
+/**
+ * For MANAGER and MEMBER roles: the user must be an explicit member of the
+ * project to log time against it. Admins/owners are always allowed.
+ * Returns false and writes the 403 response when access is denied.
+ */
+async function checkProjectAccess(req: AuthedRequest, projectId: string, res: any): Promise<boolean> {
+  const user = await prisma.user.findUnique({ where: { id: req.userId! }, select: { role: true } });
+  if (!user || user.role === "ADMIN" || user.role === "OWNER") return true;
+  const membership = await prisma.projectMember.findUnique({
+    where: { projectId_userId: { projectId, userId: req.userId! } },
+    select: { userId: true },
+  });
+  if (membership) return true;
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { name: true } });
+  res.status(403).json({
+    error: "project_access_denied",
+    message: `You don't have access to log time on "${project?.name ?? "this project"}". Ask an admin to add you as a member.`,
+  });
+  return false;
+}
+
 // Acting on someone ELSE's timesheet needs the matrix permission for that
 // action; a person's own timesheet is always theirs to fill in, change and clear.
 async function allowedFor(req: AuthedRequest, targetUserId: string, action: "view" | "create" | "edit" | "delete") {
@@ -95,6 +116,13 @@ r.post("/entries", async (req: AuthedRequest, res) => {
   try {
     const body = EntrySchema.parse(req.body);
     const targetUserId = body.userId || req.userId!;
+
+    // Only check project access when the acting user is logging their own time
+    // (admins logging on behalf of another user bypass this check)
+    if (body.projectId && targetUserId === req.userId) {
+      if (!(await checkProjectAccess(req, body.projectId, res))) return;
+    }
+
     const existing = await TimesheetService.findExistingEntry(
       targetUserId, body.projectId, body.taskId ?? null, body.date, body.description
     );
@@ -334,11 +362,13 @@ r.post("/copy-last-week", async (req: AuthedRequest, res) => {
     if (!weekStartStr) {
       return res.status(400).json({ error: "week_start is required" });
     }
+    const activitiesOnly = req.body.activitiesOnly === true;
     const weekStart = TimesheetService.getWeekStart(weekStartStr);
-    const entries = await TimesheetService.copyLastWeek(
+    const result = await TimesheetService.copyLastWeek(
       req.userId!,
       weekStart,
-      await canBypassLock(req)
+      await canBypassLock(req),
+      activitiesOnly
     );
 
     // REQ-TS-B11: Audit log
@@ -346,11 +376,15 @@ r.post("/copy-last-week", async (req: AuthedRequest, res) => {
       data: {
         userId: req.userId!,
         action: "TIMESHEET_COPY_LAST_WEEK",
-        metadata: { weekStart: weekStartStr, copied: entries.length },
+        metadata: { weekStart: weekStartStr, activitiesOnly, copied: Array.isArray(result) ? result.length : result.rows.length },
       },
     });
 
-    res.json({ copied: entries.length });
+    if (activitiesOnly) {
+      res.json(result);
+    } else {
+      res.json({ copied: (result as any[]).length });
+    }
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -476,6 +510,61 @@ r.post("/reopen", async (req: AuthedRequest, res) => {
     });
 
     res.json(timesheet);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ISO week number helper (Monday-based, ISO 8601)
+function isoWeekNumber(date: Date): number {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  return Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+// Check all unsubmitted weeks since the last submitted week
+r.get("/last-week-status", async (req: AuthedRequest, res) => {
+  try {
+    const weekStartStr = req.query.week_start as string;
+    if (!weekStartStr) return res.status(400).json({ error: "week_start is required" });
+    const currentWeekStart = TimesheetService.getWeekStart(weekStartStr);
+
+    // Find the most recently submitted (or approved) timesheet before the current week
+    const lastSubmitted = await prisma.timesheet.findFirst({
+      where: { userId: req.userId!, status: { in: ["SUBMITTED", "APPROVED"] }, weekStart: { lt: currentWeekStart } },
+      orderBy: { weekStart: "desc" },
+      select: { weekStart: true },
+    });
+
+    // Scan from the week after the last submission, or from the user's first entry week if never submitted
+    let scanFrom: Date;
+    if (lastSubmitted) {
+      scanFrom = new Date(lastSubmitted.weekStart);
+      scanFrom.setDate(scanFrom.getDate() + 7);
+    } else {
+      const earliest = await prisma.timeEntry.findFirst({
+        where: { userId: req.userId!, end: { not: null } },
+        orderBy: { start: "asc" },
+        select: { start: true },
+      });
+      if (!earliest) return res.json({ unsubmitted: [] });
+      scanFrom = TimesheetService.getWeekStart(earliest.start);
+    }
+
+    // Walk every week from scanFrom up to (not including) the current week
+    const unsubmitted: { weekStart: string; weekNumber: number }[] = [];
+    const cursor = new Date(scanFrom);
+    while (cursor < currentWeekStart) {
+      const wsStr = cursor.toISOString().slice(0, 10);
+      const status = await TimesheetService.getTimesheetStatus(req.userId!, new Date(cursor));
+      if (status === "DRAFT") {
+        unsubmitted.push({ weekStart: wsStr, weekNumber: isoWeekNumber(cursor) });
+      }
+      cursor.setDate(cursor.getDate() + 7);
+    }
+
+    res.json({ unsubmitted });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
