@@ -13,8 +13,8 @@ export function fmtHM(totalSeconds: number) {
   return `${h}:${m}`;
 }
 
-export function fmtTime(iso: string) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export function fmtTime(iso: string, hour12?: boolean) {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12 });
 }
 
 export function dateKey(iso: string) {
@@ -65,20 +65,35 @@ export function weekLabel(mondayKey: string) {
 //   "HH:MM" / "HH:MM:SS"  -> hours:minutes(:seconds)
 //   "1.5" / "2" / "1.5h"  -> decimal hours (a bare number is always HOURS)
 //   "45m" / "90m"         -> minutes (explicit m suffix)
+//   "145" / "115"         -> HHMM without colon (1h45m, 1h15m) when minutes part <= 59
 // Returns null when the text is not a duration.
 export function parseDuration(text: string): number | null {
   const t = text.trim().toLowerCase();
   if (!t) return null;
   const minMatch = t.match(/^(\d+(?:\.\d+)?)\s*m$/);
   if (minMatch) return Math.round(parseFloat(minMatch[1]) * 60);
-  const hourMatch = t.match(/^(\d+(?:\.\d+)?)\s*h?$/);
+  const hourMatch = t.match(/^(\d+(?:\.\d+)?)\s*h$/);
   if (hourMatch) return Math.round(parseFloat(hourMatch[1]) * 3600);
   const parts = t.split(":");
   if (parts.length > 3) return null;
   if (!parts.every((p) => /^\d+$/.test(p))) return null;
-  const [h, m, s = "0"] = parts;
-  if (Number(m) > 59 || Number(s) > 59) return null;
-  return Number(h) * 3600 + Number(m) * 60 + Number(s);
+  if (parts.length > 1) {
+    const [h, m, s = "0"] = parts;
+    if (Number(m) > 59 || Number(s) > 59) return null;
+    return Number(h) * 3600 + Number(m) * 60 + Number(s);
+  }
+  // Bare integer: treat as HHMM when the last two digits form a valid minute
+  // value (00-59), otherwise fall back to whole hours.
+  const n = t;
+  if (n.length >= 3) {
+    const mm = Number(n.slice(-2));
+    if (mm <= 59) {
+      const hh = Number(n.slice(0, -2));
+      return hh * 3600 + mm * 60;
+    }
+  }
+  // Bare 1-2 digit number with no suffix -> whole hours
+  return Math.round(parseFloat(n) * 3600);
 }
 
 export function entrySeconds(e: { start: string; end: string | null; durationSeconds?: number | null }) {
