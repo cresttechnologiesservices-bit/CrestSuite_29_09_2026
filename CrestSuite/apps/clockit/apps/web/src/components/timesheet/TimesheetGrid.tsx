@@ -1,4 +1,5 @@
 import { format, addDays, isToday } from "date-fns";
+import { useRef, useState, useEffect } from "react";
 import { useWorkspace, isWorkingDay, formatDuration } from "../../lib/workspace";
 import { DurationInput } from "./DurationInput";
 
@@ -50,8 +51,10 @@ interface TimesheetGridProps {
   onRowMetaChange: (row: TimesheetRow, meta: { phase?: string | null; description?: string }) => void;
   onRemoveRow: (row: TimesheetRow) => void;
   /** Projects (with their tasks) so a row's sub-task can be changed later */
-  projects?: { id: string; tasks?: { id: string; name: string }[] }[];
+  projects?: { id: string; name: string; color: string; client?: { name: string } | null; tasks?: { id: string; name: string }[] }[];
   onRowTaskChange?: (row: TimesheetRow, taskId: string | null) => void;
+  /** Called when the user wants to swap the entire project on a row */
+  onRowProjectChange?: (row: TimesheetRow, projectId: string, taskId: string | null) => void;
   disabled: boolean;
 }
 
@@ -65,6 +68,7 @@ export function TimesheetGrid({
   onRemoveRow,
   projects = [],
   onRowTaskChange,
+  onRowProjectChange,
   disabled,
 }: TimesheetGridProps) {
   // Seven days from the workspace's configured week start
@@ -145,46 +149,13 @@ export function TimesheetGrid({
               {rows.map((row) => (
                 <tr key={rowKey(row)} className="border-b hover:bg-slate-50 group">
                   <td className="px-4 py-4">
-                    <div className="flex items-center gap-3">
-                      <div
-                        className="w-3 h-3 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: row.projectColor }}
-                      />
-                      <div className="min-w-0">
-                        <div className="font-medium text-slate-900 truncate">
-                          {row.projectName}
-                          {row.taskName && (
-                            <span className="text-slate-500 font-normal"> • {row.taskName}</span>
-                          )}
-                        </div>
-                        {row.clientName && (
-                          <div className="text-sm text-slate-500 truncate">{row.clientName}</div>
-                        )}
-                        {/* The row's sub-task can be changed after the row was
-                            created (picked from the project's task list) */}
-                        {(() => {
-                          const tasks =
-                            projects.find((p) => p.id === row.projectId)?.tasks ?? [];
-                          if (!onRowTaskChange || tasks.length === 0) return null;
-                          return (
-                            <select
-                              value={row.taskId ?? ""}
-                              disabled={disabled}
-                              title="Sub-task"
-                              onChange={(e) => onRowTaskChange(row, e.target.value || null)}
-                              className="mt-1 w-full max-w-[170px] border border-slate-300 rounded px-1 py-0.5 text-xs text-slate-600 disabled:bg-slate-100 disabled:cursor-not-allowed"
-                            >
-                              <option value="">No sub-task</option>
-                              {tasks.map((t) => (
-                                <option key={t.id} value={t.id}>
-                                  {t.name}
-                                </option>
-                              ))}
-                            </select>
-                          );
-                        })()}
-                      </div>
-                    </div>
+                    <ProjectCell
+                      row={row}
+                      projects={projects}
+                      disabled={disabled}
+                      onRowTaskChange={onRowTaskChange}
+                      onRowProjectChange={onRowProjectChange}
+                    />
                   </td>
                   {/* I-A: phase selector */}
                   <td className="px-2 py-4">
@@ -301,25 +272,32 @@ function DescriptionCell({
   disabled: boolean;
   onCommit: (value: string) => void;
 }) {
+  const tooltip = value
+    ? value
+    : disabled ? "" : "Click to edit description — press Enter to save.";
   return (
-    <input
+    <textarea
       key={value}
-      type="text"
       defaultValue={value}
       disabled={disabled}
       placeholder="Description"
+      title={tooltip}
+      rows={2}
       onBlur={(e) => {
         const next = e.currentTarget.value.trim();
         if (next !== value) onCommit(next);
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
         if (e.key === "Escape") {
           e.currentTarget.value = value;
           e.currentTarget.blur();
         }
       }}
-      className="w-full border border-slate-300 rounded px-2 py-1 text-sm disabled:bg-slate-100 disabled:cursor-not-allowed"
+      className="w-full border border-slate-300 rounded px-2 py-1 text-sm disabled:bg-slate-100 disabled:cursor-not-allowed resize-none"
     />
   );
 }
@@ -328,4 +306,137 @@ function DescriptionCell({
 function parseHM(value: string | undefined): number {
   const m = /^(\d{1,3}):([0-5]\d)$/.exec(value ?? "");
   return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+}
+
+type ProjectDef = { id: string; name: string; color: string; client?: { name: string } | null; tasks?: { id: string; name: string }[] };
+
+/** Inline project + task cell for a timesheet row. */
+function ProjectCell({
+  row,
+  projects,
+  disabled,
+  onRowTaskChange,
+  onRowProjectChange,
+}: {
+  row: TimesheetRow;
+  projects: ProjectDef[];
+  disabled: boolean;
+  onRowTaskChange?: (row: TimesheetRow, taskId: string | null) => void;
+  onRowProjectChange?: (row: TimesheetRow, projectId: string, taskId: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [expandedProject, setExpandedProject] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+        setExpandedProject(null);
+      }
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  const canEdit = !disabled && (!!onRowTaskChange || !!onRowProjectChange);
+
+  return (
+    <div className="relative" ref={ref}>
+      <div className="flex items-center gap-1 group/proj">
+        <button
+          disabled={!canEdit}
+          onClick={() => canEdit && setOpen((v) => !v)}
+          className={`flex items-center gap-2 text-sm min-w-0 max-w-[180px] ${
+            canEdit ? "hover:text-indigo-600 cursor-pointer" : "cursor-default"
+          }`}
+        >
+          <span
+            className="w-3 h-3 rounded-full shrink-0"
+            style={{ backgroundColor: row.projectColor }}
+          />
+          <span className="truncate font-medium">{row.projectName}</span>
+          {row.taskName && (
+            <span className="text-slate-400 truncate">· {row.taskName}</span>
+          )}
+        </button>
+        {canEdit && onRowProjectChange && (
+          <span
+            onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+            title="Change project"
+            className="opacity-0 group-hover/proj:opacity-100 text-slate-400 hover:text-indigo-600 cursor-pointer leading-none text-base px-0.5"
+          >✎</span>
+        )}
+      </div>
+      {open && (
+        <div className="absolute left-0 top-full mt-1 z-30 bg-white border rounded-lg shadow-xl w-64 max-h-72 overflow-y-auto py-1 text-sm">
+          {projects.map((p) => (
+            <div key={p.id}>
+              <div className="flex items-center">
+                <button
+                  onClick={() => {
+                    if (onRowProjectChange && p.id !== row.projectId) {
+                      onRowProjectChange(row, p.id, null);
+                      setOpen(false);
+                    } else if ((p.tasks?.length ?? 0) > 0) {
+                      setExpandedProject((cur) => (cur === p.id ? null : p.id));
+                    } else {
+                      if (onRowTaskChange) onRowTaskChange(row, null);
+                      setOpen(false);
+                    }
+                  }}
+                  className={`flex-1 text-left px-3 py-1.5 hover:bg-slate-50 flex items-center gap-2 min-w-0 ${
+                    row.projectId === p.id ? "text-indigo-600 font-medium" : ""
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                  <span className="truncate">{p.name}</span>
+                </button>
+                {(p.tasks?.length ?? 0) > 0 && (
+                  <button
+                    onClick={() => setExpandedProject((cur) => (cur === p.id ? null : p.id))}
+                    className="px-2 py-1.5 text-slate-400 hover:text-indigo-600"
+                  >
+                    {expandedProject === p.id ? "▾" : "▸"}
+                  </button>
+                )}
+              </div>
+              {expandedProject === p.id && (
+                <>
+                  <button
+                    onClick={() => {
+                      if (p.id !== row.projectId && onRowProjectChange) onRowProjectChange(row, p.id, null);
+                      else if (onRowTaskChange) onRowTaskChange(row, null);
+                      setOpen(false);
+                    }}
+                    className={`w-full text-left pl-9 pr-3 py-1.5 text-xs border-t hover:bg-slate-50 ${
+                      row.projectId === p.id && !row.taskId ? "text-indigo-600 font-medium" : "text-slate-600"
+                    }`}
+                  >
+                    No task
+                  </button>
+                  {p.tasks?.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => {
+                        if (p.id !== row.projectId && onRowProjectChange) onRowProjectChange(row, p.id, t.id);
+                        else if (onRowTaskChange) onRowTaskChange(row, t.id);
+                        setOpen(false);
+                      }}
+                      className={`w-full text-left pl-9 pr-3 py-1.5 text-xs border-t hover:bg-slate-50 truncate ${
+                        row.projectId === p.id && row.taskId === t.id ? "text-indigo-600 font-medium" : "text-slate-600"
+                      }`}
+                    >
+                      {t.name}
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
