@@ -2,17 +2,17 @@
 const { load } = require('./db');
 
 const LEAVE_TYPES = {
-  annual:      { label: 'Annual Leave (AL)', color: '#1d4ed8' },
-  sick:        { label: 'Medical/Sick Leave (SL)', color: '#b45309' },
-  compensatory:{ label: 'Compensatory Leave', color: '#0f766e' },
+  annual: { label: 'Annual Leave (AL)', color: '#1d4ed8' },
+  sick: { label: 'Medical/Sick Leave (SL)', color: '#b45309' },
+  compensatory: { label: 'Compensatory Leave', color: '#0f766e' },
   bereavement: { label: 'Bereavement Leave', color: '#475569' },
-  lop:         { label: 'Loss of Pay (LOP)', color: '#b91c1c' },
-  maternity:   { label: 'Maternity Leave', color: '#a21caf' },
-  paternity:   { label: 'Paternity Leave', color: '#4338ca' },
+  lop: { label: 'Loss of Pay (LOP)', color: '#d40b0bff' },
+  maternity: { label: 'Maternity Leave', color: '#a21caf' },
+  paternity: { label: 'Paternity Leave', color: '#4338ca' },
   // Menstrual leave: female employees only, 1 day per calendar month.
   // `gender` hides the type everywhere for anyone it does not apply to;
   // `period: 'month'` means the entitlement resets monthly and never carries.
-  mpl:         { label: 'Menstrual Leave (MPL)', color: '#db2777', gender: 'female', period: 'month' }
+  mpl: { label: 'Menstrual Leave (MPL)', color: '#61072bff', gender: 'female', period: 'month' }
 };
 
 // A type carrying `gender` is only offered to users whose profile matches.
@@ -30,6 +30,13 @@ function customLeaveTypes() {
   return db.leaveTypes;
 }
 
+// Overrides/deletions for built-in types stored in db.settings.builtinOverrides
+// { key: { label, color } } or { key: { deleted: true } }
+function builtinOverrides() {
+  const db = load();
+  return db.settings.builtinOverrides || {};
+}
+
 // Built-in + custom types merged into one map keyed by type key.
 // Built-ins are always active; custom entries carry { custom: true, annualDays, requiresAdmin, active }.
 // Pass a user to get only the types that person may use — that is what makes a
@@ -37,13 +44,18 @@ function customLeaveTypes() {
 // labelling an existing record) it returns every type.
 function leaveTypeMap(user) {
   const map = {};
+  const overrides = builtinOverrides();
   for (const [k, v] of Object.entries(LEAVE_TYPES)) {
+    if (overrides[k] && overrides[k].deleted) continue;
     if (user !== undefined && !typeAllowedFor(v, user)) continue;
-    map[k] = { ...v, custom: false, active: true };
+    const ov = overrides[k] || {};
+    map[k] = { ...v, label: ov.label || v.label, color: ov.color || v.color, custom: false, active: true };
   }
   for (const t of customLeaveTypes())
-    map[t.key] = { label: t.label, color: t.color || '#64748b', custom: true,
-      annualDays: t.annualDays, requiresAdmin: !!t.requiresAdmin, active: t.active !== false };
+    map[t.key] = {
+      label: t.label, color: t.color || '#64748b', custom: true,
+      annualDays: t.annualDays, requiresAdmin: !!t.requiresAdmin, active: t.active !== false
+    };
   return map;
 }
 
@@ -87,6 +99,7 @@ function daysBetween(a, b) { return Math.round((parseDate(b) - parseDate(a)) / 8
 function isWeekend(s) { const d = parseDate(s).getUTCDay(); return d === 0 || d === 6; }
 function todayStr() { return new Date().toISOString().slice(0, 10); }
 function yearOf(s) { return Number(s.slice(0, 4)); }
+function quarterOf(s) { return Math.floor((Number(s.slice(5, 7)) - 1) / 3) + 1; }
 
 function mandatoryHolidaySet(year) {
   const db = load();
@@ -141,8 +154,8 @@ function prevWorkingDay(dateStr, userId) {
 // 5 working days credited at the start of each calendar quarter.
 // Mid-quarter joiners get a prorated credit for their joining quarter,
 // rounded to the nearest integer.
-function annualAccrued(user, asOf) {
-  const year = yearOf(asOf);
+function annualAccrued(user, asOf, forYear) {
+  const year = forYear != null ? Number(forYear) : yearOf(asOf);
   const joining = user.joiningDate || `${year}-01-01`;
   if (yearOf(joining) > year) return 0;
   const perQuarter = cfgFor(user).annual / 4;
@@ -211,13 +224,18 @@ function compoffCredits(userId, asOf) {
 function balances(user, year, asOf) {
   asOf = asOf || todayStr();
   const c = cfgFor(user);
-  const accrued = annualAccrued(user, `${year}-12-31` < asOf ? `${year}-12-31` : asOf);
+  const accrued = annualAccrued(user, `${year}-12-31` < asOf ? `${year}-12-31` : asOf, year);
+  const fullYearAccrued = annualAccrued(user, `${year}-12-31`, year);
   const cf = Math.max(0, sumAdjust(user.id, year, 'annual', 'carry_forward'));
   const adj = sumAdjust(user.id, year, 'annual', 'adjustment');
   const cfActive = asOf <= `${year}${CARRY_FORWARD_LAPSE}`;
   const alUsed = usedDays(user.id, year, 'annual');
   const alPending = usedDays(user.id, year, 'annual', ['pending']);
-  const alAvailable = Math.max(0, accrued + adj + (cfActive ? cf : 0) - alUsed);
+  const alNet = accrued + adj + (cfActive ? cf : 0) - alUsed;
+  const alAvailable = Math.max(0, alNet);
+  const alAdvanceUsed = Math.max(0, -alNet);
+  const alYearAvailable = Math.max(0, fullYearAccrued + adj + (cfActive ? cf : 0) - alUsed);
+  const alBookable = Math.max(0, alYearAvailable - alPending);
 
   const sickUsed = usedDays(user.id, year, 'sick');
   const sickPending = usedDays(user.id, year, 'sick', ['pending']);
@@ -227,8 +245,9 @@ function balances(user, year, asOf) {
   const out = {
     year,
     annual: {
-      entitlement: c.annual, accrued, carryForward: cf, carryForwardActive: cfActive,
-      adjustments: adj, used: alUsed, pending: alPending, available: alAvailable
+      entitlement: c.annual, accrued, fullYearAccrued, carryForward: cf, carryForwardActive: cfActive,
+      adjustments: adj, used: alUsed, pending: alPending, available: alAvailable,
+      advanceUsed: alAdvanceUsed, yearAvailable: alYearAvailable, bookable: alBookable
     },
     sick: {
       entitlement: c.sick, used: sickUsed, pending: sickPending,
@@ -256,8 +275,10 @@ function customBalances(user, year) {
     if (t.active === false) continue;
     const used = usedDays(user.id, year, t.key);
     const pending = usedDays(user.id, year, t.key, ['pending']);
-    out[t.key] = { label: t.label, entitlement: t.annualDays, used, pending,
-      available: Math.max(0, t.annualDays - used) };
+    out[t.key] = {
+      label: t.label, entitlement: t.annualDays, used, pending,
+      available: Math.max(0, t.annualDays - used)
+    };
   }
   return out;
 }
@@ -313,11 +334,22 @@ function validateApplication(user, { type, startDate, endDate, meta }) {
     return { days, requiresAdmin, warnings };
   }
 
+  let advanceDays = 0;
   switch (type) {
     case 'annual': {
-      if (days + bal.annual.pending > bal.annual.available)
-        err(`Insufficient annual leave balance. Available: ${bal.annual.available} day(s)` +
+      // Employees may borrow ahead against future quarters of the SAME leave year.
+      // Extra days taken beyond current accrued AL are deducted automatically when
+      // subsequent quarters accrue.
+      if (days > bal.annual.bookable)
+        err(`Insufficient annual leave balance for ${year}. Remaining annual entitlement: ${bal.annual.yearAvailable} day(s)` +
           (bal.annual.pending ? ` with ${bal.annual.pending} day(s) already pending approval` : '') + `, requested: ${days}.`);
+      const currentRemaining = Math.max(0, bal.annual.available - bal.annual.pending);
+      advanceDays = Math.max(0, days - currentRemaining);
+      if (advanceDays > 0) {
+        const q = quarterOf(startDate);
+        const nextQ = q < 4 ? `Q${q + 1} ${year}` : 'upcoming accrual';
+        warnings.push(`${advanceDays} day(s) exceed the current Q${q} accrued AL balance (${currentRemaining} available) and will be deducted from the ${nextQ} AL credit.`);
+      }
       if (startDate > today && daysBetween(today, startDate) < c.advanceNoticeDays)
         warnings.push(`Policy requires planned leave to be applied ${c.advanceNoticeDays} days in advance. This request is short-notice and may be denied.`);
       break;
@@ -387,7 +419,7 @@ function validateApplication(user, { type, startDate, endDate, meta }) {
   if (days > c.adminThreshold)
     warnings.push(`Requests exceeding ${c.adminThreshold} days require Director/CEO approval.`);
 
-  return { days, requiresAdmin, warnings };
+  return { days, requiresAdmin, warnings, advanceDays };
 }
 
 // Transaction-style ledger of everything affecting a user's balances in a year.
@@ -441,12 +473,18 @@ function ledger(user, year) {
     }));
   db.compoffs.filter(c => c.userId === user.id && c.status === 'approved' && yearOf(c.workDate) === year).forEach(c =>
     entries.push({ date: c.workDate, label: `Comp-off credit earned (expires ${c.expiresAt})`, leaveType: 'compensatory', delta: 1 }));
+  (db.advanceSettlements || []).filter(s => s.userId === user.id && s.year === year).forEach(s =>
+    entries.push({
+      date: s.qStart,
+      label: `Advance AL deducted from Q${s.quarter} credit (${s.deducted} of ${s.credited} day(s) used to settle earlier advance; ${s.stillOwed > 0 ? s.stillOwed + ' still owed' : s.remainingFromCredit + ' remaining'})`,
+      leaveType: 'annual', delta: 0, settlement: true
+    }));
   return entries.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 module.exports = {
   LEAVE_TYPES, DEFAULT_POLICY, cfg, cfgFor,
   customLeaveTypes, leaveTypeMap, typeLabel, typeAllowedFor,
-  parseDate, fmtDate, addDays, daysBetween, isWeekend, todayStr, yearOf,
-  workingDays, balances, validateApplication, compoffCredits, annualAccrued, ledger
+  parseDate, fmtDate, addDays, daysBetween, isWeekend, todayStr, yearOf, quarterOf,
+  workingDays, balances, validateApplication, compoffCredits, annualAccrued, ledger, builtinOverrides, sumAdjust
 };
