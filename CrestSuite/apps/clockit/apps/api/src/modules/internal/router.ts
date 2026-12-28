@@ -23,7 +23,7 @@ const DirectorySchema = z.object({
   email: z.string().email(),
   name: z.string().optional(),
   // Directory roles, which own the mapping into ClockIT's own role names
-  role: z.enum(["admin", "manager", "employee", "owner"]).optional(),
+  role: z.enum(["admin", "manager", "team_lead", "employee", "owner"]).optional(),
   active: z.boolean().optional(),
 });
 
@@ -31,6 +31,7 @@ const ROLE_MAP: Record<string, "OWNER" | "ADMIN" | "MANAGER" | "MEMBER"> = {
   owner: "OWNER",
   admin: "ADMIN",
   manager: "MANAGER",
+  team_lead: "MEMBER",
   employee: "MEMBER",
 };
 
