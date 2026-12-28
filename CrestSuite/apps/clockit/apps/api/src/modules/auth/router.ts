@@ -242,10 +242,11 @@ r.post("/sso", wrap(async (req, res) => {
   } catch {
     return res.status(401).json({ error: "invalid_sso_token" });
   }
-  const roleMap: Record<string, "OWNER" | "ADMIN" | "MANAGER"> = {
+  const roleMap: Record<string, "OWNER" | "ADMIN" | "MANAGER" | "MEMBER"> = {
     owner: "OWNER",
     admin: "ADMIN",
     manager: "MANAGER",
+    team_lead: "MEMBER",
   };
   const mappedRole = roleMap[claims.role ?? ""] ?? "MEMBER";
   let user = await prisma.user.findUnique({ where: { email: claims.email } });
