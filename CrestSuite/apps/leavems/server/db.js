@@ -15,8 +15,10 @@ const EMPTY = {
   leaves: [],            // leave requests
   compoffs: [],          // comp-off work-day credits
   optionalSelections: [],// { id, userId, year, holidayId }
+  optionalCancelRequests: [], // { id, userId, holidayId, year, reason, status, createdAt, decidedBy, decidedAt, decisionNote }
   adjustments: [],       // { id, userId, year, kind: 'carry_forward'|'adjustment', leaveType, days, note, byUserId, createdAt }
   notifications: [],     // { id, userId, text, link, read, createdAt }
+  advanceSettlements: [], // { id, userId, year, quarter, qStart, credited, deducted, remainingFromCredit, stillOwed, createdAt }
   nextId: 1
 };
 
